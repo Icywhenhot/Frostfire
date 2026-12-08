@@ -40,7 +40,7 @@ namespace Frostfire
             kbMultiNote.MaximumSize = new Size(P(304), 0);
 
             Text2(side, "Light bar", Theme.Head, Theme.Text, 26, 160);
-            kbBar = Put(side, new Segments("Match keys", "Color", "Battery", "Off"), 28, 194, 304, 34);
+            kbBar = Put(side, new Segments("Color", "Battery", "Off"), 28, 194, 304, 34);
             kbBar.Selected = (int)prefs.KBar;
             kbBar.Changed += delegate
             {
@@ -82,9 +82,6 @@ namespace Frostfire
             int pct = sync.KbBattery;
             switch (prefs.KBar)
             {
-                case BarMode.Match:
-                    kbBarNote.Text = "Shows the bar color closest to the keys, " + BarNames[F99.Nearest(prefs.ColorOf(prefs.K))] + " right now.";
-                    break;
                 case BarMode.Battery:
                     kbBarNote.Text = pct < 0 ? "Waiting for the keyboard to report its battery."
                         : "Battery " + pct + "%, so the bar is " + BarNames[Sync.Level(pct)] + ". Green above 50%, yellow down to 20%, red below that.";

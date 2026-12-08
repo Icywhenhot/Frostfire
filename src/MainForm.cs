@@ -316,6 +316,7 @@ namespace Frostfire
             }
             watch.Stop();
             frame.Stop();
+            sync.Settle();
             prefs.Save();
             tray.Visible = false;
             base.OnFormClosing(e);

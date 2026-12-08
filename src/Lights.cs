@@ -10,6 +10,13 @@ namespace Frostfire
 
     static class Glow
     {
+        public static readonly Stopwatch Clock = Stopwatch.StartNew();
+
+        public static double Breath(double ms, double speed)
+        {
+            return 0.12 + 0.88 * (0.5 - 0.5 * Math.Cos(ms / (7000 / speed) * Math.PI * 2));
+        }
+
         public static int Mix(int a, int b, double t)
         {
             t = Math.Max(0, Math.Min(1, t));
@@ -96,7 +103,6 @@ namespace Frostfire
         public const int Port = 6742;
 
         OpenRgb rgb;
-        Stopwatch clock = Stopwatch.StartNew();
         long lastPush;
         bool launched;
         int known;
@@ -265,7 +271,7 @@ namespace Frostfire
         public void Frame(Prefs prefs, HeadsetLook look)
         {
             if (rgb == null) return;
-            double ms = clock.Elapsed.TotalMilliseconds;
+            double ms = Glow.Clock.Elapsed.TotalMilliseconds;
             bool keepalive = ms - lastPush > 4000;
             int total = 0;
             foreach (var t in Targets) total += t.Leds;
@@ -289,8 +295,7 @@ namespace Frostfire
                         switch (mode)
                         {
                             case Effect.Breathing:
-                                double phase = ms / (7000 / speed) * Math.PI * 2;
-                                c = Glow.Scale(own, 0.12 + 0.88 * (0.5 - 0.5 * Math.Cos(phase)));
+                                c = Glow.Scale(own, Glow.Breath(ms, speed));
                                 break;
                             case Effect.Rainbow:
                                 c = Glow.Hue(ms / (24000 / speed) + (t.Offset + i) / (double)Math.Max(1, total));

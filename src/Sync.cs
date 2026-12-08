@@ -18,7 +18,7 @@ namespace Frostfire
         readonly object gate = new object();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         bool mouseDirty = true, kbDirty = true;
-        DateTime mouseAt, kbAt, lastRead;
+        DateTime mouseAt, kbAt, lastRead, kbTouched;
 
         public volatile X11Settings Mouse;
         public volatile int Battery = -1;
@@ -35,6 +35,7 @@ namespace Frostfire
             new Thread(Run) { IsBackground = true, Name = "sync" }.Start();
             new Thread(Listen) { IsBackground = true, Name = "battery" }.Start();
             new Thread(ListenKeyboard) { IsBackground = true, Name = "kb battery" }.Start();
+            new Thread(Stream) { IsBackground = true, Name = "kb live" }.Start();
         }
 
         public static int[] Hues(int bright)
@@ -100,6 +101,7 @@ namespace Frostfire
             {
                 kbDirty = true;
                 kbAt = DateTime.UtcNow;
+                kbTouched = kbAt;
             }
             wake.Set();
         }
@@ -127,7 +129,9 @@ namespace Frostfire
         {
             while (true)
             {
-                wake.WaitOne(1000);
+                bool pending;
+                lock (gate) pending = mouseDirty || kbDirty;
+                wake.WaitOne(pending ? 50 : 1000);
                 try
                 {
                     if (Mouse == null && DateTime.UtcNow - lastRead > TimeSpan.FromSeconds(4) && X11.Present)
@@ -160,7 +164,7 @@ namespace Frostfire
                     lock (gate)
                     {
                         doMouse = mouseDirty && Mouse != null && DateTime.UtcNow - mouseAt > TimeSpan.FromMilliseconds(250);
-                        doKb = kbDirty && DateTime.UtcNow - kbAt > TimeSpan.FromMilliseconds(1200);
+                        doKb = kbDirty && DateTime.UtcNow - kbAt > TimeSpan.FromMilliseconds(200);
                         if (doMouse) mouseDirty = false;
                         if (doKb) kbDirty = false;
                     }
@@ -188,8 +192,60 @@ namespace Frostfire
             Fire();
         }
 
+        public Effect LiveFx()
+        {
+            if (prefs.BrightOf(prefs.K) <= 0) return Effect.Off;
+            if (!prefs.K.OwnEffect) return prefs.GFx;
+            if (prefs.KMulti) return Effect.Off;
+            return prefs.KHw == 1 ? Effect.Static : prefs.KHw == 2 ? Effect.Breathing : prefs.KHw == 3 ? Effect.Rainbow : Effect.Off;
+        }
+
+        void Stream()
+        {
+            int last = -1;
+            double lastAt = 0;
+            while (true)
+            {
+                var fx = LiveFx();
+                if (fx == Effect.Off)
+                {
+                    last = -1;
+                    Thread.Sleep(200);
+                    continue;
+                }
+                double ms = Glow.Clock.Elapsed.TotalMilliseconds;
+                int speed = prefs.SpeedOf(prefs.K);
+                int c = prefs.ColorOf(prefs.K);
+                if (fx == Effect.Breathing) c = Glow.Scale(c, Glow.Breath(ms, speed));
+                else if (fx == Effect.Rainbow) c = Glow.Hue(ms / (24000.0 / speed));
+                c = Glow.Led(Glow.Scale(c, prefs.BrightOf(prefs.K)));
+                if (c != last || ms - lastAt > 300)
+                {
+                    if (!F99.Solid(c))
+                    {
+                        Thread.Sleep(1000);
+                        continue;
+                    }
+                    last = c;
+                    lastAt = ms;
+                }
+                Thread.Sleep(fx == Effect.Static ? 30 : 50);
+            }
+        }
+
+        public void Settle()
+        {
+            PushKeyboard(true);
+        }
+
         void PushKeyboard()
         {
+            PushKeyboard(false);
+        }
+
+        void PushKeyboard(bool final)
+        {
+            var live = final ? Effect.Off : LiveFx();
             double level = prefs.BrightOf(prefs.K);
             int fx;
             if (level <= 0) fx = 0;
@@ -199,10 +255,19 @@ namespace Frostfire
             int speed = Math.Max(0, Math.Min(4, (int)Math.Round((prefs.SpeedOf(prefs.K) - 1) * 4 / 9.0)));
             int color = prefs.ColorOf(prefs.K);
             bool colourful = fx != 0 && (!KbFx.Find(fx).Tinted || prefs.K.OwnEffect && prefs.KMulti);
-            int bar = Bar(fx);
+            int bar = Bar();
             color = Glow.Led(color);
-            string sig = string.Format("{0}/{1}/{2}/{3:X6}/{4}/{5}", fx, bright, speed, color, colourful, bar);
+            string sig = live != Effect.Off ? "live/" + bar : string.Format("{0}/{1}/{2}/{3:X6}/{4}/{5}", fx, bright, speed, color, colourful, bar);
             if (sig == prefs.KSent || !F99.Present) return;
+            if (live != Effect.Off && prefs.KSent != null && prefs.KSent.StartsWith("live/") && DateTime.UtcNow - kbTouched < TimeSpan.FromSeconds(5))
+            {
+                lock (gate)
+                {
+                    kbDirty = true;
+                    kbAt = kbTouched.AddSeconds(5);
+                }
+                return;
+            }
             KeyboardBusy = true;
             Fire();
             bool ok = F99.Apply(fx, bright, speed, color, colourful, bar);
@@ -223,15 +288,14 @@ namespace Frostfire
             return pct < 0 ? 6 : pct >= 50 ? 1 : pct >= 20 ? 3 : 0;
         }
 
-        int Bar(int fx)
+        int Bar()
         {
             if (prefs.BrightOf(prefs.K) <= 0) return F99.BarOff;
             switch (prefs.KBar)
             {
                 case BarMode.Off: return F99.BarOff;
-                case BarMode.Color: return prefs.KBarColor;
                 case BarMode.Battery: return Level(KbBattery);
-                default: return fx == 0 ? F99.BarOff : F99.Nearest(prefs.ColorOf(prefs.K));
+                default: return prefs.KBarColor;
             }
         }
 

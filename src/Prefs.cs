@@ -7,7 +7,7 @@ namespace Frostfire
 {
     enum Effect { Static = 0, Breathing = 1, Rainbow = 2, Audio = 3, Headset = 4, Off = 5 }
 
-    enum BarMode { Match = 0, Color = 1, Battery = 2, Off = 3 }
+    enum BarMode { Color = 0, Battery = 1, Off = 2 }
 
     class Local
     {
@@ -34,7 +34,7 @@ namespace Frostfire
         public string KEffects, KColors, KSent;
         public int KHw = 1;
         public bool WpOn;
-        public BarMode KBar = BarMode.Match;
+        public BarMode KBar = BarMode.Color;
         public int KBarColor = 6;
         public Dictionary<string, int> WpColors = new Dictionary<string, int>();
         public bool KMulti;
@@ -88,6 +88,7 @@ namespace Frostfire
         public static Prefs Load()
         {
             var p = new Prefs();
+            bool matched = false;
             string path = FilePath;
             if (!File.Exists(path)) return p;
 
@@ -133,7 +134,10 @@ namespace Frostfire
                     case "k.hw": p.KHw = Int(val, 1, 0, 21); break;
                     case "k.multi": p.KMulti = val == "1"; break;
                     case "wp.on": p.WpOn = val == "1"; break;
-                    case "k.bar": p.KBar = Pick(val, p.KBar); break;
+                    case "k.bar":
+                        matched = val == "Match";
+                        p.KBar = Pick(val, p.KBar);
+                        break;
                     case "k.barcolor": p.KBarColor = Int(val, 6, 0, 6); break;
                     default:
                         if (key.StartsWith("rgb.color.")) p.RgbColor[key.Substring(10)] = Hex(val, p.GColor);
@@ -145,6 +149,7 @@ namespace Frostfire
                 }
             }
             if (p.GFx > Effect.Rainbow) p.GFx = Effect.Static;
+            if (matched) p.KBarColor = F99.Nearest(p.ColorOf(p.K));
             return p;
         }
 

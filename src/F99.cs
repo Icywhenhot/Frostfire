@@ -103,6 +103,7 @@ namespace Frostfire
 
         static readonly BlockingCollection<byte[]> inbox = new BlockingCollection<byte[]>();
         static volatile bool collecting, listening;
+        static byte[] effectsSent, colorsSent;
 
         public static bool Asleep { get; private set; }
 
@@ -167,38 +168,60 @@ namespace Frostfire
             return false;
         }
 
-        static byte[] ReadBlock(SafeFileHandle h)
+        static byte[] ReadBlock(SafeFileHandle h, byte cmd, int size)
         {
             Drain();
             var ask = new byte[20];
             ask[0] = 0x13;
-            ask[1] = 0x44;
+            ask[1] = cmd;
             ask[2] = 0x01;
-            ask[19] = 0x58;
+            ask[19] = (byte)(0x14 + cmd);
             int n;
             if (!Hid.WriteFile(h, ask, 20, out n, IntPtr.Zero)) return null;
-            var block = new byte[effects.Length];
-            int got = 0, chunks = (effects.Length + 13) / 14;
-            while (got < chunks)
+            var block = new byte[size];
+            int got = 0, chunks = -1, filled = 0;
+            while (chunks < 0 || got < chunks)
             {
-                var r = Await(x => x[1] == 0x44, 400);
+                var r = Await(x => x[1] == cmd, 400);
                 if (r == null) return null;
-                int at = r[3] * 14, len = Math.Min(r[4], block.Length - at);
-                if (at >= block.Length || len <= 0) return null;
-                Array.Copy(r, 5, block, at, len);
+                chunks = r[2];
+                int at = r[3] * 14, len = Math.Min(r[4], size - at);
+                if (at < size && len > 0)
+                {
+                    Array.Copy(r, 5, block, at, len);
+                    filled = Math.Max(filled, at + len);
+                }
                 got++;
             }
+            if (filled < size) Array.Resize(ref block, filled);
             return block;
         }
 
-        static bool Push(SafeFileHandle h, byte cmd, byte[] src)
+        static bool Matches(byte[] back, byte[] want)
+        {
+            if (back == null) return false;
+            for (int i = 0; i < back.Length; i++)
+                if (back[i] != want[i]) return false;
+            return true;
+        }
+
+        static bool Push(SafeFileHandle h, byte cmd, byte[] src, byte[] sent, bool kick, ref bool first)
         {
             int chunks = (src.Length + 13) / 14;
             for (int i = 0; i < chunks; i++)
             {
-                if (Write(h, Packet(cmd, (byte)chunks, (byte)i, src, i * 14, Math.Min(14, src.Length - i * 14)))) continue;
-                if (i == 0 && cmd == 0x04) Asleep = true;
-                return false;
+                int at = i * 14, len = Math.Min(14, src.Length - at);
+                if (sent != null && !(kick && i == 0))
+                {
+                    bool same = true;
+                    for (int j = at; j < at + len; j++)
+                        if (src[j] != sent[j]) same = false;
+                    if (same) continue;
+                }
+                bool ok = Write(h, Packet(cmd, (byte)chunks, (byte)i, src, at, len));
+                if (!ok && first) Asleep = true;
+                first = false;
+                if (!ok) return false;
             }
             return true;
         }
@@ -210,26 +233,43 @@ namespace Frostfire
             {
                 if (h == null) return false;
                 collecting = true;
+                saving = true;
                 Drain();
                 try
                 {
                     Asleep = false;
+                    bool fx = effectsSent == null || !Equal(effects, effectsSent);
+                    bool cols = colorsSent == null || !Equal(colors, colorsSent);
+                    if (!fx && !cols) return true;
                     for (int attempt = 0; attempt < 2; attempt++)
                     {
-                        if (!Push(h, 0x04, effects))
+                        bool first = true;
+                        byte[] fxBase = attempt == 0 ? effectsSent : null;
+                        byte[] colBase = attempt == 0 ? colorsSent : null;
+                        if (cols && !Push(h, 0x09, colors, colBase, false, ref first))
                         {
                             if (Asleep) return false;
                             continue;
                         }
-                        if (!Push(h, 0x09, colors)) continue;
-                        var back = ReadBlock(h);
-                        if (back != null && Equal(back, effects)) return true;
+                        if (!Push(h, 0x04, effects, fxBase, !fx, ref first))
+                        {
+                            if (Asleep) return false;
+                            continue;
+                        }
+                        if (fx && !Matches(ReadBlock(h, 0x44, effects.Length), effects)) continue;
+                        if (cols && colBase != null && !Matches(ReadBlock(h, 0x49, colors.Length), colors)) continue;
+                        effectsSent = (byte[])effects.Clone();
+                        colorsSent = (byte[])colors.Clone();
+                        return true;
                     }
+                    effectsSent = null;
+                    colorsSent = null;
                     return false;
                 }
                 finally
                 {
                     collecting = false;
+                    saving = false;
                 }
             }
         }
@@ -253,8 +293,8 @@ namespace Frostfire
                     collecting = true;
                     try
                     {
-                        var back = ReadBlock(h);
-                        if (back == null || back[back.Length - 2] != 0x5A || back[back.Length - 1] != 0xA5) return false;
+                        var back = ReadBlock(h, 0x44, effects.Length);
+                        if (back == null || back.Length != effects.Length || back[back.Length - 2] != 0x5A || back[back.Length - 1] != 0xA5) return false;
                         effects = back;
                         return true;
                     }
@@ -290,6 +330,35 @@ namespace Frostfire
                 if (d < gap) { gap = d; best = i; }
             }
             return best;
+        }
+
+        static SafeFileHandle live;
+        static volatile bool saving;
+
+        public static bool Solid(int rgb)
+        {
+            if (saving) return true;
+            if (live == null || live.IsInvalid)
+            {
+                live = Hid.Open(Tag);
+                if (live == null) return false;
+            }
+            var buf = new byte[20];
+            buf[0] = 0x13;
+            buf[1] = 0x88;
+            buf[2] = 0x01;
+            buf[4] = 0x23;
+            buf[5] = (byte)(rgb >> 16);
+            buf[6] = (byte)(rgb >> 8);
+            buf[7] = (byte)rgb;
+            int sum = 0;
+            for (int i = 0; i < 19; i++) sum += buf[i];
+            buf[19] = (byte)sum;
+            int n;
+            if (Hid.WriteFile(live, buf, 20, out n, IntPtr.Zero)) return true;
+            live.Dispose();
+            live = null;
+            return false;
         }
 
         public static void AskStatus()
